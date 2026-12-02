@@ -158,7 +158,7 @@ function readProfile() {
   const category = profileForm.elements.category.value;
 
   if (!/^[0-9]{1,20}$/.test(rawDorsal) || !dorsal) {
-    rejectProfile(dorsalInput, 'Introdueix un dorçal numèric major que zero.');
+    rejectProfile(dorsalInput, 'Introdueix un número major que zero.');
     return null;
   }
   if (!name || name.length > nameInput.maxLength) {

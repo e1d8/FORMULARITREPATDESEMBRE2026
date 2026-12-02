@@ -57,13 +57,14 @@ body:has(dialog[open]) { overflow: hidden; }
 button, input { font: inherit; }
 button { color: inherit; }
 button, a, input, .choice { touch-action: manipulation; }
-button, .choice { -webkit-tap-highlight-color: transparent; }
+button, a, input, .choice { -webkit-tap-highlight-color: transparent; }
 img { display: block; max-width: 100%; }
 fieldset { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
 legend { padding: 0; }
 p, h1, h2 { margin: 0; }
 
-:focus-visible {
+:focus { outline: none; }
+input[type="text"]:focus {
   outline: 3px solid var(--petrol);
   outline-offset: 3px;
 }
@@ -188,6 +189,7 @@ h1, h2 {
   font-size: .875rem;
 }
 
+.scoring-explainer { padding-block: .375rem; }
 .completed-count { margin-block-start: .875rem; text-align: end; }
 
 .live-total {
@@ -339,7 +341,6 @@ h1, h2 {
 .choice-regular input:checked + .choice-label { background: var(--teal); }
 .choice-flash input:checked + .choice-label { background: var(--coral); }
 .choice input:disabled + .choice-label { cursor: default; }
-.choice input:focus-visible + .choice-label { outline: 3px solid var(--petrol); outline-offset: 2px; }
 .choice:active input:not(:disabled) + .choice-label { transform: translate(1px, 1px); box-shadow: none; }
 
 .outcome-options { display: grid; gap: .5rem; }
@@ -419,7 +420,6 @@ h1, h2 {
 
 .footer a strong { font-weight: 900; }
 .footer a:active { text-decoration: underline; }
-.footer :focus-visible { outline-color: var(--cream); }
 .footer a span { font-size: .875rem; font-weight: 500; }
 .footer-art {
   flex: none;
