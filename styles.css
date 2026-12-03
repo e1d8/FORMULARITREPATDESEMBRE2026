@@ -388,8 +388,8 @@ h1, h2 {
   width: .875rem;
   height: 1rem;
   background: var(--petrol);
-  -webkit-mask: url("assets/hoof.svg") center / contain no-repeat;
-  mask: url("assets/hoof.svg") center / contain no-repeat;
+  -webkit-mask: url("assets/hoof.svg?v=2") center / contain no-repeat;
+  mask: url("assets/hoof.svg?v=2") center / contain no-repeat;
 }
 
 .outcome-options input:not(:checked) + .outcome-label .outcome-symbol { display: none; }
