@@ -1,5 +1,6 @@
-import { competition, createScoring } from './competition-config.js?v=3';
-import { openParticipantStore, WriteConflict } from './participant-store.js?v=3';
+import { blockCount } from './scoring.js?v=1';
+import { ConfigurationError, loadScoring, openFirestore } from './firestore-client.js?v=1';
+import { openParticipantStore, WriteConflict } from './participant-store.js?v=4';
 
 const byId = id => document.getElementById(id);
 const formatNumber = new Intl.NumberFormat('ca-ES', { useGrouping: 'always' });
@@ -30,8 +31,7 @@ const blockParameters = parameters.getAll('bloc');
 const [blockParameter] = blockParameters;
 const qrBlock = Number(blockParameter);
 let pendingBlock = blockParameters.length === 1 && String(qrBlock) === blockParameter &&
-  Number.isInteger(qrBlock) && qrBlock >= 1 && qrBlock <= competition.blockCount ? qrBlock : null;
-let failNextSave = parameters.get('simulacio') === 'error';
+  Number.isInteger(qrBlock) && qrBlock >= 1 && qrBlock <= blockCount ? qrBlock : null;
 
 const cards = new Map();
 const participants = new Map();
@@ -48,11 +48,11 @@ function showMessage(element, message = '') {
 
 function statusFor(outcome) {
   if (!outcome) return 'Pendent';
-  return competition.flashEnabled && outcome === 'flash' ? 'Flaix' : 'Encadenat';
+  return scoring.flashEnabled && outcome === 'flash' ? 'Flaix' : 'Encadenat';
 }
 
 function visibleOutcome(outcome) {
-  return outcome && !competition.flashEnabled ? 'regular' : outcome;
+  return outcome && !scoring.flashEnabled ? 'regular' : outcome;
 }
 
 function clearBlockRoute() {
@@ -79,19 +79,11 @@ async function reloadSession() {
   updateSnapshot(latest);
 }
 
-async function persist(action) {
-  if (failNextSave) {
-    failNextSave = false;
-    throw new Error('Simulació de guardat interromput.');
-  }
-  return action();
-}
-
 function buildCards() {
   const template = byId('block-template');
   const fragment = document.createDocumentFragment();
 
-  for (let block = 1; block <= competition.blockCount; block += 1) {
+  for (let block = 1; block <= blockCount; block += 1) {
     const button = template.content.firstElementChild.cloneNode(true);
     button.dataset.block = block;
     button.querySelector('.block-label').textContent = 'Bloc ' + block;
@@ -119,7 +111,7 @@ function renderDashboard() {
     status.textContent = statusFor(outcome);
     if (outcome) completed += 1;
   }
-  byId('completed-count').textContent = completed + ' de ' + competition.blockCount + ' registrats';
+  byId('completed-count').textContent = completed + ' de ' + blockCount + ' registrats';
 }
 
 function openPendingBlock() {
@@ -176,9 +168,9 @@ async function recoverProfileConflict(dorsal) {
   await reloadSession();
   const target = await getParticipant(dorsal);
   profileSnapshot = snapshot;
-  if (target) fillProfile(target);
   cancelProfile.hidden = !snapshot.participant;
-  showMessage(profileError, 'Les dades han canviat en una altra pestanya. Revisa-les abans de guardar.');
+  const current = target ? ' El perfil actual és ' + target.name + ' (' + target.category + ').' : '';
+  showMessage(profileError, 'Les dades han canviat en una altra sessió.' + current + ' Revisa els canvis abans de guardar.');
 }
 
 profileForm.addEventListener('submit', async event => {
@@ -196,10 +188,10 @@ profileForm.addEventListener('submit', async event => {
   try {
     const target = original.participant?.dorsal === profile.dorsal ?
       original.participant : await getParticipant(profile.dorsal);
-    const value = await persist(() => store.saveProfile(profile, {
+    const value = await store.saveProfile(profile, {
       sessionRevision: original.session.revision,
       profileRevision: target?.profileRevision ?? 0
-    }));
+    });
     updateSnapshot(value);
     saved = true;
   } catch (error) {
@@ -285,7 +277,7 @@ function syncBlockSave() {
   saveBlockButton.disabled = !selected || selected === visibleOutcome(blockEdit.outcome);
 }
 
-async function recoverBlockConflict(edit) {
+async function recoverBlockConflict(edit, outcome) {
   await reloadSession();
   if (snapshot.participant?.dorsal !== edit.dorsal) {
     blockDialog.close();
@@ -294,7 +286,12 @@ async function recoverBlockConflict(edit) {
     return;
   }
   fillBlock(edit.block);
-  showMessage(blockError, 'El resultat ha canviat en una altra pestanya. Revisa’l abans de guardar.');
+  if (visibleOutcome(blockEdit.outcome) === outcome) {
+    showMessage(blockError, 'El resultat que has triat ja està guardat.');
+    return;
+  }
+  blockForm.elements.outcome.value = outcome ?? 'not-completed';
+  showMessage(blockError, 'El resultat actual és «' + statusFor(blockEdit.outcome) + '». Revisa el canvi abans de guardar.');
 }
 
 async function persistBlock(outcome) {
@@ -306,13 +303,13 @@ async function persistBlock(outcome) {
   saveBlockButton.textContent = 'Guardant…';
   let saved = false;
   try {
-    const value = await persist(() => store.saveBlock(edit.dorsal, edit.block, outcome, edit));
+    const value = await store.saveBlock(edit.dorsal, edit.block, outcome, edit);
     updateSnapshot(value);
     saved = true;
   } catch (error) {
     try {
       if (!(error instanceof WriteConflict)) throw error;
-      await recoverBlockConflict(edit);
+      await recoverBlockConflict(edit, outcome);
     } catch {
       showMessage(blockError, 'No s’ha pogut guardar el resultat. Torna-ho a provar.');
     }
@@ -342,7 +339,7 @@ blockForm.addEventListener('submit', event => {
   const outcome = blockForm.elements.outcome.value;
   if (outcome === 'not-completed' && blockEdit?.outcome) {
     persistBlock(null);
-  } else if (outcome === 'regular' || (competition.flashEnabled && outcome === 'flash')) {
+  } else if (outcome === 'regular' || (scoring.flashEnabled && outcome === 'flash')) {
     persistBlock(outcome);
   }
 });
@@ -364,25 +361,22 @@ async function start() {
   retry.hidden = true;
   showMessage(message, 'S’està carregant el formulari…');
   try {
-    scoring ??= createScoring();
-  } catch (error) {
-    showMessage(message, error.message);
-    return;
-  }
-
-  try {
-    store ??= await openParticipantStore(competition.databaseName);
+    const client = await openFirestore();
+    scoring = await loadScoring(client);
+    store ??= await openParticipantStore(client);
     buildCards();
     await reloadSession();
-  } catch {
-    showMessage(message, 'No s’han pogut carregar les dades locals. Torna-ho a provar.');
+  } catch (error) {
+    const text = error instanceof ConfigurationError ? error.message :
+      'No s’han pogut carregar les dades. Comprova la connexió i torna-ho a provar.';
+    showMessage(message, text);
     retry.hidden = false;
     return;
   }
 
-  byId('flash-option').hidden = !competition.flashEnabled;
-  byId('flash-outcome').disabled = !competition.flashEnabled;
-  byId('scoring-explainer').hidden = !competition.flashEnabled;
+  byId('flash-option').hidden = !scoring.flashEnabled;
+  byId('flash-outcome').disabled = !scoring.flashEnabled;
+  byId('scoring-explainer').hidden = !scoring.flashEnabled;
 
   if (blockParameters.length && pendingBlock === null) {
     clearBlockRoute();

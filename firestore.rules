@@ -1,0 +1,87 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /events/trepat-open-2026 {
+      allow get: if true;
+
+      match /participants/{dorsal} {
+        allow get, list: if true;
+        allow create, update: if eventConfigured()
+          && validParticipant(request.resource.data, dorsal)
+          && (resource == null
+            ? validParticipantCreate(request.resource.data)
+            : validParticipantUpdate(resource.data, request.resource.data));
+      }
+    }
+
+    function eventConfigured() {
+      return exists(/databases/$(database)/documents/events/trepat-open-2026);
+    }
+
+    function blockKeys() {
+      return [
+        '1', '2', '3', '4', '5', '6', '7', '8', '9', '10',
+        '11', '12', '13', '14', '15', '16', '17', '18', '19', '20',
+        '21', '22', '23', '24', '25', '26', '27', '28', '29', '30'
+      ];
+    }
+
+    function validParticipant(data, dorsal) {
+      let blocks = blockKeys();
+      return data.keys().hasOnly(['dorsal', 'name', 'category', 'results', 'blockRevisions', 'profileRevision'])
+        && data.dorsal == dorsal && dorsal.matches('[1-9][0-9]{0,19}')
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 30
+        && data.name == data.name.trim()
+        && data.category in ['Femení', 'Masculí', 'Altre']
+        && data.profileRevision is int && data.profileRevision > 0
+        && data.profileRevision <= 9007199254740991
+        && data.results is map && data.results.keys().hasOnly(blocks)
+        && data.results.values().hasOnly(['regular', 'flash'])
+        && data.blockRevisions is map && data.blockRevisions.keys().hasOnly(blocks)
+        && data.blockRevisions.keys().hasAll(data.results.keys());
+    }
+
+    function validParticipantCreate(data) {
+      return data.profileRevision == 1
+        && data.results.size() == 0
+        && data.blockRevisions.size() == 0;
+    }
+
+    function validParticipantUpdate(before, after) {
+      let changed = after.diff(before).affectedKeys();
+      return changed.hasAny(['name', 'category', 'profileRevision'])
+        ? validProfileUpdate(before, after, changed)
+        : changed.hasOnly(['results', 'blockRevisions']) && validBlockUpdate(before, after);
+    }
+
+    function validProfileUpdate(before, after, changed) {
+      return changed.hasOnly(['name', 'category', 'profileRevision'])
+        && changed.hasAny(['name', 'category'])
+        && after.profileRevision == before.profileRevision + 1;
+    }
+
+    function validBlockUpdate(before, after) {
+      let changed = after.results.diff(before.results).affectedKeys();
+      let revisions = after.blockRevisions.diff(before.blockRevisions).affectedKeys();
+      return changed.size() == 1 && revisions == changed
+        && revisionIncrements(before.blockRevisions, after.blockRevisions, changedBlock(changed));
+    }
+
+    function changedBlock(changed) {
+      // Els sets de Rules no es poden indexar. Busca l'única clau per meitats.
+      let blocks = blockKeys();
+      let sixteen = changed.hasAny(blocks[0:16]) ? 0 : 16;
+      let eight = changed.hasAny(blocks[sixteen:sixteen + 8]) ? sixteen : sixteen + 8;
+      let four = changed.hasAny(blocks[eight:eight + 4]) ? eight : eight + 4;
+      let two = changed.hasAny(blocks[four:four + 2]) ? four : four + 2;
+      return blocks[two] in changed ? blocks[two] : blocks[two + 1];
+    }
+
+    function revisionIncrements(before, after, block) {
+      let revision = after.get(block, 0);
+      return revision is int && revision > 0 && revision <= 9007199254740991
+        && revision == before.get(block, 0) + 1;
+    }
+  }
+}

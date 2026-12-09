@@ -1,3 +1,5 @@
+import { eventId } from './scoring.js?v=1';
+
 const SESSION_KEY = 'active';
 const EMPTY_SESSION = { dorsal: null, revision: 0 };
 
@@ -50,79 +52,101 @@ function transact(database, mode, action) {
   });
 }
 
-export async function openParticipantStore(databaseName) {
+export async function openParticipantStore({ db, sdk }) {
+  const databaseName = 'trepat-firestore-' + db.app.options.projectId + '-' + eventId;
   const database = await openDatabase(databaseName);
+  const reference = dorsal => sdk.doc(db, 'events', eventId, 'participants', dorsal);
 
-  function loadSession() {
-    return transact(database, 'readonly', ({ sessionStore, participants, read, finish }) => {
-      read(sessionStore, SESSION_KEY, (session = EMPTY_SESSION) => {
-        if (session.dorsal === null) {
-          finish({ session, participant: null });
-          return;
+  function withSessionLock(action) {
+    return globalThis.navigator?.locks?.request(databaseName, action) ?? action();
+  }
+
+  function readSession() {
+    return transact(database, 'readonly', ({ sessionStore, read, finish }) => {
+      read(sessionStore, SESSION_KEY, (session = EMPTY_SESSION) => finish(session));
+    });
+  }
+
+  function assertSession(session, revision, dorsal = session.dorsal) {
+    if (session.revision !== revision || session.dorsal !== dorsal) throw new WriteConflict();
+  }
+
+  function remember(session, participant) {
+    return transact(database, 'readwrite', ({ sessionStore, participants, read, finish }) => {
+      read(sessionStore, SESSION_KEY, (current = EMPTY_SESSION) => {
+        assertSession(current, session.revision, session.dorsal);
+        const dorsal = participant?.dorsal ?? null;
+        if (dorsal !== session.dorsal) {
+          session = { dorsal, revision: session.revision + 1 };
+          sessionStore.put(session, SESSION_KEY);
         }
-        read(participants, session.dorsal, participant => finish({ session, participant: participant || null }));
+        if (participant) participants.put(participant);
+        finish({ session, participant });
       });
     });
   }
 
-  function getParticipant(dorsal) {
-    return transact(database, 'readonly', ({ participants, read, finish }) => {
-      read(participants, dorsal, participant => finish(participant || null));
+  async function getParticipant(dorsal) {
+    const snapshot = await sdk.getDoc(reference(dorsal));
+    return snapshot.data() ?? null;
+  }
+
+  function loadSession() {
+    return withSessionLock(async () => {
+      const session = await readSession();
+      if (session.dorsal === null) return { session, participant: null };
+      const participant = await getParticipant(session.dorsal);
+      return remember(session, participant);
     });
   }
 
   function saveProfile(profile, { sessionRevision, profileRevision }) {
-    return transact(database, 'readwrite', ({ sessionStore, participants, read, finish }) => {
-      read(sessionStore, SESSION_KEY, (session = EMPTY_SESSION) => {
-        if (session.revision !== sessionRevision) throw new WriteConflict();
+    return withSessionLock(async () => {
+      const session = await readSession();
+      assertSession(session, sessionRevision);
+      const ref = reference(profile.dorsal);
 
-        read(participants, profile.dorsal, current => {
-          if ((current?.profileRevision ?? 0) !== profileRevision) throw new WriteConflict();
+      const participant = await sdk.runTransaction(db, async transaction => {
+        const current = (await transaction.get(ref)).data();
+        if ((current?.profileRevision ?? 0) !== profileRevision) throw new WriteConflict();
 
-          let participant = current;
-          if (!current || current.name !== profile.name || current.category !== profile.category) {
-            participant = {
-              results: {},
-              blockRevisions: {},
-              ...current,
-              ...profile,
-              profileRevision: profileRevision + 1
-            };
-            participants.put(participant);
-          }
+        if (!current) {
+          const created = { ...profile, results: {}, blockRevisions: {}, profileRevision: 1 };
+          transaction.set(ref, created);
+          return created;
+        }
+        if (current.name === profile.name && current.category === profile.category) return current;
 
-          if (session.dorsal !== profile.dorsal) {
-            session = { dorsal: profile.dorsal, revision: session.revision + 1 };
-            sessionStore.put(session, SESSION_KEY);
-          }
-
-          finish({ session, participant });
-        });
+        const changes = { name: profile.name, category: profile.category, profileRevision: profileRevision + 1 };
+        transaction.update(ref, changes);
+        return { ...current, ...changes };
       });
+      return remember(session, participant);
     });
   }
 
   function saveBlock(dorsal, block, outcome, { sessionRevision, blockRevision }) {
-    return transact(database, 'readwrite', ({ sessionStore, participants, read, finish }) => {
-      read(sessionStore, SESSION_KEY, (session = EMPTY_SESSION) => {
-        if (session.dorsal !== dorsal || session.revision !== sessionRevision) throw new WriteConflict();
+    return withSessionLock(async () => {
+      const session = await readSession();
+      assertSession(session, sessionRevision, dorsal);
+      const ref = reference(dorsal);
+      const key = String(block);
 
-        read(participants, dorsal, participant => {
-          if (!participant || (participant.blockRevisions[block] ?? 0) !== blockRevision) {
-            throw new WriteConflict();
-          }
+      const participant = await sdk.runTransaction(db, async transaction => {
+        const current = (await transaction.get(ref)).data();
+        if (!current || (current.blockRevisions[key] ?? 0) !== blockRevision) throw new WriteConflict();
+        if ((current.results[key] ?? null) === outcome) return current;
 
-          if ((participant.results[block] ?? null) !== outcome) {
-            if (outcome === null) delete participant.results[block];
-            else participant.results[block] = outcome;
+        transaction.update(ref,
+          new sdk.FieldPath('results', key), outcome === null ? sdk.deleteField() : outcome,
+          new sdk.FieldPath('blockRevisions', key), blockRevision + 1);
 
-            participant.blockRevisions[block] = blockRevision + 1;
-            participants.put(participant);
-          }
-
-          finish({ session, participant });
-        });
+        const results = { ...current.results };
+        if (outcome === null) delete results[key];
+        else results[key] = outcome;
+        return { ...current, results, blockRevisions: { ...current.blockRevisions, [key]: blockRevision + 1 } };
       });
+      return remember(session, participant);
     });
   }
 
