@@ -91,6 +91,19 @@ export async function openParticipantStore({ db, sdk }) {
     return snapshot.data() ?? null;
   }
 
+  async function runParticipantTransaction(dorsal, isStale, write) {
+    try {
+      return await sdk.runTransaction(db, write);
+    } catch (error) {
+      if (error.code === 'permission-denied') {
+        // Firestore pot avaluar les regles contra la revisió nova abans del reintent.
+        const latest = await getParticipant(dorsal).catch(() => undefined);
+        if (latest !== undefined && isStale(latest)) throw new WriteConflict();
+      }
+      throw error;
+    }
+  }
+
   function loadSession() {
     return withSessionLock(async () => {
       const session = await readSession();
@@ -107,11 +120,12 @@ export async function openParticipantStore({ db, sdk }) {
       const ref = reference(profile.dorsal);
 
       let expectedRevision = profileRevision;
-      const participant = await sdk.runTransaction(db, async transaction => {
+      const isStale = current => expectedRevision != null && (current?.profileRevision ?? 0) !== expectedRevision;
+      const participant = await runParticipantTransaction(profile.dorsal, isStale, async transaction => {
         const current = (await transaction.get(ref)).data();
         const revision = current?.profileRevision ?? 0;
         expectedRevision ??= revision;
-        if (revision !== expectedRevision) throw new WriteConflict();
+        if (isStale(current)) throw new WriteConflict();
 
         if (!current) {
           const created = { ...profile, results: {}, blockRevisions: {}, profileRevision: 1 };
@@ -135,9 +149,10 @@ export async function openParticipantStore({ db, sdk }) {
       const ref = reference(dorsal);
       const key = String(block);
 
-      const participant = await sdk.runTransaction(db, async transaction => {
+      const isStale = current => !current || (current.blockRevisions[key] ?? 0) !== blockRevision;
+      const participant = await runParticipantTransaction(dorsal, isStale, async transaction => {
         const current = (await transaction.get(ref)).data();
-        if (!current || (current.blockRevisions[key] ?? 0) !== blockRevision) throw new WriteConflict();
+        if (isStale(current)) throw new WriteConflict();
         if ((current.results[key] ?? null) === outcome) return current;
 
         transaction.update(ref,
