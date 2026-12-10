@@ -1,378 +1,393 @@
-'use strict';
+import { blockCount } from './scoring.js?v=1';
+import { ConfigurationError, loadScoring, openFirestore } from './firestore-client.js?v=1';
+import { openParticipantStore, WriteConflict } from './participant-store.js?v=5';
 
-const BLOCK_COUNT = 30;
-const MAX_ATTEMPTS = 99;
-const SCORE_SUMMARIES = new Map([
-  [0, '0 punts'],
-  [10, 'Zona · 10 punts'],
-  [25, 'Top · 25 punts']
-]);
-const VISIT_KEY = 'trepat_open_2026_visited';
+const byId = id => document.getElementById(id);
+const formatNumber = new Intl.NumberFormat('ca-ES', { useGrouping: 'always' });
+const formatPoints = (points, unit = 'punts') => formatNumber.format(points) + ' ' + unit;
 
-const form = document.getElementById('resultats');
-const formControls = document.getElementById('form-controls');
-const dorsalInput = document.getElementById('dorsal');
-const anonymousInput = document.getElementById('anonimo');
-const personalFields = document.getElementById('personal-fields');
-const nameInput = document.getElementById('nombre');
-const genderGroup = document.getElementById('gender-group');
-const genderInputs = [...genderGroup.querySelectorAll('input')];
-const blockGrid = document.getElementById('block-grid');
-const blockTemplate = document.getElementById('block-template');
-const totalOutput = document.getElementById('total');
-const saveButton = document.getElementById('guardar');
-const saveError = document.getElementById('save-error');
-const saveStatus = document.getElementById('save-status');
-const returnNotice = document.getElementById('return-notice');
+const profileDialog = byId('profile-dialog');
+const profileForm = byId('profile-form');
+const profileFields = byId('profile-fields');
+const dorsalInput = byId('dorsal');
+const nameInput = byId('participant-name-input');
+const categoryInputs = [...profileForm.querySelectorAll('input[name="category"]')];
+const editProfile = byId('edit-profile');
+const cancelProfile = byId('cancel-profile');
+const profileError = byId('profile-error');
+const saveProfileButton = byId('save-profile');
+const eligibilityDialog = byId('eligibility-dialog');
 
-let sending = false;
-let failNextSave = new URLSearchParams(window.location.search).get('simulacio') === 'error';
-let openHelpButton = null;
+const blockDialog = byId('block-dialog');
+const blockForm = byId('block-form');
+const blockFields = byId('block-fields');
+const blockGrid = byId('block-grid');
+const blockError = byId('block-error');
+const saveBlockButton = byId('save-block');
+const totalOutput = byId('total');
 
-function showReturnNotice() {
-  try {
-    returnNotice.hidden = localStorage.getItem(VISIT_KEY) !== '1';
-    localStorage.setItem(VISIT_KEY, '1');
-  } catch {
-    // El formulari també funciona quan el navegador restringeix l’emmagatzematge.
-  }
+const parameters = new URLSearchParams(location.search);
+const blockParameters = parameters.getAll('bloc');
+const [blockParameter] = blockParameters;
+const qrBlock = Number(blockParameter);
+let pendingBlock = blockParameters.length === 1 && String(qrBlock) === blockParameter &&
+  Number.isInteger(qrBlock) && qrBlock >= 1 && qrBlock <= blockCount ? qrBlock : null;
+
+const cards = new Map();
+const participants = new Map();
+let store;
+let scoring;
+let snapshot;
+let profileSnapshot;
+let blockEdit;
+
+function showMessage(element, message = '') {
+  element.textContent = message;
+  element.hidden = !message;
 }
 
-function setHelp(button, open) {
-  const help = document.getElementById(button.getAttribute('aria-controls'));
-  button.setAttribute('aria-expanded', String(open));
-  help.hidden = !open;
-  openHelpButton = open ? button : null;
+function statusFor(outcome) {
+  if (!outcome) return 'Pendent';
+  return scoring.flashEnabled && outcome === 'flash' ? 'Flaix' : 'Encadenat';
 }
 
-function closeHelp() {
-  if (openHelpButton) setHelp(openHelpButton, false);
+function visibleOutcome(outcome) {
+  return outcome && !scoring.flashEnabled ? 'regular' : outcome;
 }
 
-for (const button of form.querySelectorAll('.help-toggle')) {
-  button.addEventListener('click', () => {
-    const open = button !== openHelpButton;
-    closeHelp();
-    if (open) setHelp(button, true);
-  });
+function clearBlockRoute() {
+  const url = new URL(location.href);
+  url.searchParams.delete('bloc');
+  history.replaceState(history.state, '', url);
+  pendingBlock = null;
 }
 
-document.addEventListener('click', event => {
-  if (!event.target.closest('.help-toggle, .field-help')) closeHelp();
-});
-
-document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || !openHelpButton) return;
-  const button = openHelpButton;
-  closeHelp();
-  button.focus();
-});
-
-function cleanDorsal(value) {
-  return value.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+function updateSnapshot(value) {
+  snapshot = value;
+  if (value.participant) participants.set(value.participant.dorsal, value.participant);
+  renderDashboard();
 }
 
-function setFieldError(field, errorId, message = '') {
-  const error = document.getElementById(errorId);
-  if (message) field.setAttribute('aria-invalid', 'true');
-  else field.removeAttribute('aria-invalid');
-  error.hidden = !message;
-  error.textContent = message;
+async function getParticipant(dorsal) {
+  if (!participants.has(dorsal)) participants.set(dorsal, await store.getParticipant(dorsal));
+  return participants.get(dorsal);
 }
 
-function normalizeDorsal() {
-  const { value, selectionStart, selectionEnd, selectionDirection, maxLength } = dorsalInput;
-  const normalized = cleanDorsal(value).slice(0, maxLength);
-  if (normalized !== value) {
-    dorsalInput.value = normalized;
-    dorsalInput.setSelectionRange(
-      cleanDorsal(value.slice(0, selectionStart)).length,
-      cleanDorsal(value.slice(0, selectionEnd)).length,
-      selectionDirection
-    );
-  }
-  setFieldError(dorsalInput, 'dorsal-error');
+async function reloadSession() {
+  const latest = await store.loadSession();
+  participants.clear();
+  updateSnapshot(latest);
 }
 
-dorsalInput.addEventListener('input', event => {
-  if (!event.isComposing) normalizeDorsal();
-});
-dorsalInput.addEventListener('compositionend', normalizeDorsal);
-dorsalInput.addEventListener('paste', event => {
-  if (!event.clipboardData) return;
-  event.preventDefault();
-  const { value, selectionStart, selectionEnd, maxLength } = dorsalInput;
-  const available = maxLength - value.length + (selectionEnd - selectionStart);
-  const text = cleanDorsal(event.clipboardData.getData('text')).slice(0, available);
-  dorsalInput.setRangeText(text, selectionStart, selectionEnd, 'end');
-  normalizeDorsal();
-});
-
-function syncAnonymousMode() {
-  const isAnonymous = anonymousInput.checked;
-  personalFields.hidden = isAnonymous;
-  personalFields.disabled = isAnonymous;
-  document.getElementById('anonymous-state').textContent = isAnonymous ? 'Activat' : 'Desactivat';
-  closeHelp();
-  setFieldError(nameInput, 'name-error');
-  setFieldError(genderGroup, 'gender-error');
-}
-
-anonymousInput.addEventListener('change', syncAnonymousMode);
-nameInput.addEventListener('input', () => setFieldError(nameInput, 'name-error'));
-genderGroup.addEventListener('change', () => setFieldError(genderGroup, 'gender-error'));
-
-function createCounter(block, index) {
-  const input = block.querySelector('.attempt-input');
-  const label = block.querySelector('.attempt-label');
-  const [decrease, increase] = block.querySelectorAll('.counter-button');
-  input.id = `intentos${index}`;
-  input.name = input.id;
-  label.htmlFor = input.id;
-  input.setAttribute('aria-label', `Intents del bloc ${index}`);
-  decrease.setAttribute('aria-label', `Redueix els intents del bloc ${index}`);
-  increase.setAttribute('aria-label', `Augmenta els intents del bloc ${index}`);
-
-  let previousValue = '0';
-
-  function refresh() {
-    const value = Number(input.value);
-    previousValue = input.value;
-    input.setAttribute('aria-valuenow', String(value));
-    decrease.setAttribute('aria-disabled', String(value === 0));
-    increase.setAttribute('aria-disabled', String(value === MAX_ATTEMPTS));
-  }
-
-  function setValue(value) {
-    input.value = String(value);
-    refresh();
-  }
-
-  function step(delta) {
-    const value = Math.max(0, Math.min(MAX_ATTEMPTS, Number(input.value) + delta));
-    setValue(value);
-  }
-
-  input.addEventListener('beforeinput', event => {
-    if (!event.data) return;
-    const length = input.value.length - (input.selectionEnd - input.selectionStart) + event.data.length;
-    if (!/^[0-9]+$/.test(event.data) || length > 2) event.preventDefault();
-  });
-  input.addEventListener('input', () => {
-    if (!/^[0-9]{0,2}$/.test(input.value)) input.value = previousValue;
-    refresh();
-  });
-  input.addEventListener('paste', event => {
-    if (!event.clipboardData) return;
-    event.preventDefault();
-    const text = event.clipboardData.getData('text');
-    const { value, selectionStart, selectionEnd } = input;
-    const length = value.length - (selectionEnd - selectionStart) + text.length;
-    if (!/^[0-9]{1,2}$/.test(text) || length > 2) return;
-    input.setRangeText(text, selectionStart, selectionEnd, 'end');
-    refresh();
-  });
-  input.addEventListener('focus', () => input.select());
-  input.addEventListener('blur', () => setValue(Number(input.value)));
-  input.addEventListener('keydown', event => {
-    if (event.isComposing || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
-    event.preventDefault();
-    step(event.key === 'ArrowUp' ? 1 : -1);
-  });
-  for (const button of [decrease, increase]) {
-    button.addEventListener('click', () => {
-      if (button.getAttribute('aria-disabled') !== 'true') step(Number(button.dataset.step));
-    });
-  }
-
-  setValue(0);
-  return { input, setValue };
-}
-
-function createBlocks() {
+function buildCards() {
+  const template = byId('block-template');
   const fragment = document.createDocumentFragment();
-  const counters = [];
 
-  for (let index = 1; index <= BLOCK_COUNT; index += 1) {
-    const block = blockTemplate.content.firstElementChild.cloneNode(true);
-    block.querySelector('.block-title').textContent = `Bloc ${index}`;
-    for (const radio of block.querySelectorAll('input[type="radio"]')) {
-      radio.name = `bloque${index}`;
-    }
-    counters.push(createCounter(block, index));
-    fragment.append(block);
+  for (let block = 1; block <= blockCount; block += 1) {
+    const button = template.content.firstElementChild.cloneNode(true);
+    button.dataset.block = block;
+    button.querySelector('.block-label').textContent = 'Bloc ' + block;
+    cards.set(block, { button, status: button.querySelector('.block-status') });
+    fragment.append(button);
   }
 
-  blockGrid.append(fragment);
-  return counters;
+  blockGrid.replaceChildren(fragment);
 }
 
-function formatPoints(points) {
-  return `${points} punts`;
-}
+function renderDashboard() {
+  const participant = snapshot.participant;
+  const results = participant?.results ?? {};
+  showMessage(byId('participant-heading'), participant?.name ?? '');
+  showMessage(byId('participant-bib'), participant ? '#' + participant.dorsal : '');
+  byId('participant-details').textContent = participant?.category ?? '';
+  editProfile.setAttribute('aria-label', participant ? 'Edita el perfil' : 'Registra’t');
+  totalOutput.value = formatPoints(scoring.total(results));
 
-blockGrid.addEventListener('change', event => {
-  if (event.target.type !== 'radio') return;
-  const choices = [...blockGrid.querySelectorAll('input[type="radio"]:checked')];
-  const total = choices.reduce((sum, choice) => sum + Number(choice.value), 0);
-  totalOutput.value = formatPoints(total);
-});
-
-form.addEventListener('keydown', event => {
-  if (event.key === 'Enter' && !event.isComposing && event.target.matches('input[type="text"]')) {
-    event.preventDefault();
+  let completed = 0;
+  for (const [block, { button, status }] of cards) {
+    const outcome = results[block] ?? null;
+    button.disabled = !participant;
+    button.dataset.outcome = visibleOutcome(outcome) ?? 'pending';
+    status.textContent = statusFor(outcome);
+    if (outcome) completed += 1;
   }
-});
+  byId('completed-count').textContent = completed + ' de ' + blockCount + ' registrats';
+}
 
-function readIdentity() {
-  const dorsal = dorsalInput.value.trim();
-  if (!/^[A-Za-z0-9]{1,20}$/.test(dorsal)) {
-    setFieldError(dorsalInput, 'dorsal-error', 'Introdueix un dorçal d’entre 1 i 20 lletres o números.');
-    dorsalInput.focus();
+function openPendingBlock() {
+  if (pendingBlock !== null) openBlock(pendingBlock);
+}
+
+function fillProfile(participant) {
+  dorsalInput.value = participant?.dorsal ?? '';
+  nameInput.value = participant?.name ?? '';
+  for (const input of categoryInputs) input.checked = input.value === participant?.category;
+}
+
+function openProfile() {
+  profileSnapshot = snapshot;
+  fillProfile(snapshot.participant);
+  clearProfileError();
+  cancelProfile.hidden = !snapshot.participant;
+  profileDialog.showModal();
+}
+
+function clearProfileError() {
+  showMessage(profileError);
+  for (const input of [dorsalInput, nameInput, ...categoryInputs]) input.removeAttribute('aria-invalid');
+}
+
+function rejectProfile(input, message) {
+  input.setAttribute('aria-invalid', 'true');
+  showMessage(profileError, message);
+  input.focus();
+}
+
+function readProfile() {
+  const rawDorsal = dorsalInput.value.trim();
+  const dorsal = rawDorsal.replace(/^0+/, '');
+  const name = nameInput.value.trim();
+  const category = profileForm.elements.category.value;
+
+  if (!/^[0-9]{1,20}$/.test(rawDorsal) || !dorsal) {
+    rejectProfile(dorsalInput, 'Introdueix un número major que zero.');
     return null;
   }
-
-  if (anonymousInput.checked) {
-    return { dorsal: dorsal.toUpperCase(), anonimo: true, nombre: 'Anònim', genero: 'Altre' };
-  }
-
-  const nombre = nameInput.value.trim();
-  if (!nombre || nombre.length > nameInput.maxLength) {
-    setFieldError(nameInput, 'name-error', 'Introdueix un nom d’entre 1 i 30 caràcters.');
-    nameInput.focus();
+  if (!name || name.length > nameInput.maxLength) {
+    rejectProfile(nameInput, 'Introdueix un nom d’entre 1 i 30 caràcters.');
     return null;
   }
-
-  const genero = genderInputs.find(input => input.checked)?.value;
-  if (!genero) {
-    setFieldError(genderGroup, 'gender-error', 'Selecciona una opció de gènere.');
-    genderInputs[0].focus();
+  if (!category) {
+    rejectProfile(categoryInputs[0], 'Tria una categoria.');
     return null;
   }
-
-  return { dorsal: dorsal.toUpperCase(), anonimo: false, nombre, genero };
+  return { dorsal, name, category };
 }
 
-function readResult(identity) {
-  const data = new FormData(form);
-  const result = { ...identity, intentos: [], total: 0 };
-
-  counters.forEach(({ input, setValue }, offset) => {
-    const key = `bloque${offset + 1}`;
-    const score = Number(data.get(key) ?? NaN);
-    if (!SCORE_SUMMARIES.has(score)) throw new Error('Selecciona una puntuació vàlida en cada bloc.');
-    if (!/^[0-9]{0,2}$/.test(input.value)) throw new Error('Indica entre 0 i 99 intents per bloc.');
-
-    const attempts = Number(input.value);
-    setValue(attempts);
-    result[key] = score;
-    result.intentos.push(attempts);
-    result.total += score;
-  });
-
-  return result;
+async function recoverProfileConflict(dorsal) {
+  await reloadSession();
+  const target = await getParticipant(dorsal);
+  profileSnapshot = snapshot;
+  cancelProfile.hidden = !snapshot.participant;
+  const current = target ? ' El perfil actual és ' + target.name + ' (' + target.category + ').' : '';
+  showMessage(profileError, 'Les dades han canviat en una altra sessió.' + current + ' Revisa els canvis abans de guardar.');
 }
 
-// El transport rep les dades validades i confirma el document escrit.
-async function saveResult(result) {
-  await new Promise(resolve => setTimeout(resolve, 650));
-  if (failNextSave) {
-    failNextSave = false;
-    throw new Error('Enviament simulat interromput. Torna-ho a provar amb el mateix dorçal.');
-  }
-
-  return {
-    id: result.dorsal,
-    result: { ...result, updated_at: new Date().toISOString() }
-  };
-}
-
-function displaySaveError(message) {
-  saveError.hidden = !message;
-  saveError.textContent = message;
-}
-
-function showConfirmation({ id, result }) {
-  document.getElementById('resum-dorsal').textContent = id;
-  document.getElementById('resum-anonim').textContent = result.anonimo ? 'Sí' : 'No';
-  document.getElementById('resum-nom').textContent = result.nombre;
-  document.getElementById('resum-genero').textContent = result.genero;
-  document.getElementById('resum-total').textContent = formatPoints(result.total);
-
-  const rows = result.intentos.map((attempts, offset) => {
-    const index = offset + 1;
-    const row = document.createElement('div');
-    const label = document.createElement('dt');
-    const value = document.createElement('dd');
-    const points = document.createElement('span');
-    const count = document.createElement('span');
-    label.textContent = `Bloc ${index}`;
-    points.textContent = SCORE_SUMMARIES.get(result[`bloque${index}`]);
-    count.className = 'summary-attempts';
-    count.textContent = `${attempts} ${attempts === 1 ? 'intent' : 'intents'}`;
-    value.append(points, count);
-    row.append(label, value);
-    return row;
-  });
-  document.getElementById('resum-blocs').replaceChildren(...rows);
-
-  document.getElementById('form-hero').hidden = true;
-  form.hidden = true;
-  document.getElementById('confirmacio').hidden = false;
-  const heading = document.getElementById('agraiment');
-  heading.focus({ preventScroll: true });
-  heading.scrollIntoView({ block: 'start' });
-}
-
-form.addEventListener('submit', async event => {
+profileForm.addEventListener('submit', async event => {
   event.preventDefault();
-  if (sending || form.hidden) return;
-  displaySaveError('');
+  if (profileFields.disabled) return;
 
-  const identity = readIdentity();
-  if (!identity) return;
+  clearProfileError();
+  const profile = readProfile();
+  if (!profile) return;
 
-  let result;
+  const original = profileSnapshot;
+  profileFields.disabled = true;
+  saveProfileButton.textContent = 'Guardant…';
+  let saved = false;
   try {
-    result = readResult(identity);
+    const target = original.participant?.dorsal === profile.dorsal ?
+      original.participant : participants.get(profile.dorsal);
+    const value = await store.saveProfile(profile, {
+      sessionRevision: original.session.revision,
+      profileRevision: target?.profileRevision ?? (participants.has(profile.dorsal) ? 0 : undefined)
+    });
+    updateSnapshot(value);
+    saved = true;
   } catch (error) {
-    displaySaveError(error.message);
+    try {
+      if (!(error instanceof WriteConflict)) throw error;
+      await recoverProfileConflict(profile.dorsal);
+    } catch {
+      showMessage(profileError, 'No s’han pogut guardar les dades. Torna-ho a provar.');
+    }
+  } finally {
+    profileFields.disabled = false;
+    saveProfileButton.textContent = 'Guarda';
+  }
+
+  if (saved) {
+    profileDialog.close();
+    if (pendingBlock !== null) openPendingBlock();
+    else editProfile.focus({ preventScroll: true });
+  } else {
+    saveProfileButton.focus({ preventScroll: true });
+  }
+});
+
+dorsalInput.addEventListener('beforeinput', event => {
+  if (event.inputType === 'insertText' && /\D/.test(event.data ?? '')) event.preventDefault();
+});
+
+dorsalInput.addEventListener('input', () => {
+  const { value, selectionStart } = dorsalInput;
+  const digits = value.replace(/\D/g, '');
+  if (digits === value) return;
+
+  const cursor = value.slice(0, selectionStart).replace(/\D/g, '').length;
+  dorsalInput.value = digits;
+  dorsalInput.setSelectionRange(cursor, cursor);
+});
+
+profileForm.addEventListener('input', clearProfileError);
+for (const eventType of ['click', 'change']) {
+  profileForm.addEventListener(eventType, event => {
+    if (event.target.name === 'category' && event.target.value === 'Altre' && !eligibilityDialog.open) {
+      eligibilityDialog.showModal();
+    }
+  });
+}
+profileDialog.addEventListener('cancel', event => {
+  if (!snapshot.participant || profileFields.disabled) event.preventDefault();
+});
+cancelProfile.addEventListener('click', () => profileDialog.close());
+editProfile.addEventListener('click', openProfile);
+
+function openBlock(block) {
+  if (!snapshot.participant) return;
+  fillBlock(block);
+  blockDialog.showModal();
+  byId('block-title').focus({ preventScroll: true });
+}
+
+function fillBlock(block) {
+  const { participant, session } = snapshot;
+  const outcome = participant.results[block] ?? null;
+  blockEdit = {
+    block,
+    dorsal: participant.dorsal,
+    sessionRevision: session.revision,
+    blockRevision: participant.blockRevisions[block] ?? 0,
+    outcome
+  };
+
+  byId('block-title').textContent = 'Bloc ' + block;
+  byId('flash-points').textContent = formatPoints(scoring.pointsFor(block, 'flash'), 'pts');
+  byId('regular-points').textContent = formatPoints(scoring.pointsFor(block, 'regular'), 'pts');
+  byId('not-completed-option').hidden = !outcome;
+  byId('not-completed-outcome').disabled = !outcome;
+  blockForm.elements.outcome.value = visibleOutcome(outcome) ?? '';
+  if (!outcome) blockForm.reset();
+  showMessage(blockError);
+  syncBlockSave();
+}
+
+function syncBlockSave() {
+  const selected = blockForm.elements.outcome.value;
+  saveBlockButton.disabled = !selected || selected === visibleOutcome(blockEdit.outcome);
+}
+
+async function recoverBlockConflict(edit, outcome) {
+  await reloadSession();
+  if (snapshot.participant?.dorsal !== edit.dorsal) {
+    blockDialog.close();
+    showMessage(byId('dashboard-message'), 'El dorçal actiu ha canviat en una altra pestanya. Torna a obrir el bloc per a continuar.');
+    if (!snapshot.participant) openProfile();
+    return;
+  }
+  fillBlock(edit.block);
+  if (visibleOutcome(blockEdit.outcome) === outcome) {
+    showMessage(blockError, 'El resultat que has triat ja està guardat.');
+    return;
+  }
+  blockForm.elements.outcome.value = outcome ?? 'not-completed';
+  showMessage(blockError, 'El resultat actual és «' + statusFor(blockEdit.outcome) + '». Revisa el canvi abans de guardar.');
+}
+
+async function persistBlock(outcome) {
+  if (!blockEdit || blockFields.disabled) return;
+  const edit = blockEdit;
+
+  showMessage(blockError);
+  blockFields.disabled = true;
+  saveBlockButton.textContent = 'Guardant…';
+  let saved = false;
+  try {
+    const value = await store.saveBlock(edit.dorsal, edit.block, outcome, edit);
+    updateSnapshot(value);
+    saved = true;
+  } catch (error) {
+    try {
+      if (!(error instanceof WriteConflict)) throw error;
+      await recoverBlockConflict(edit, outcome);
+    } catch {
+      showMessage(blockError, 'No s’ha pogut guardar el resultat. Torna-ho a provar.');
+    }
+  } finally {
+    blockFields.disabled = false;
+    saveBlockButton.textContent = 'Guarda';
+  }
+
+  if (saved) blockDialog.close();
+  else if (blockDialog.open) {
+    syncBlockSave();
+    byId('block-title').focus({ preventScroll: true });
+  }
+}
+
+blockGrid.addEventListener('click', event => {
+  const button = event.target.closest('button[data-block]');
+  if (button) openBlock(Number(button.dataset.block));
+});
+blockForm.addEventListener('change', () => {
+  showMessage(blockError);
+  syncBlockSave();
+});
+blockForm.addEventListener('submit', event => {
+  event.preventDefault();
+  if (saveBlockButton.disabled) return;
+  const outcome = blockForm.elements.outcome.value;
+  if (outcome === 'not-completed' && blockEdit?.outcome) {
+    persistBlock(null);
+  } else if (outcome === 'regular' || (scoring.flashEnabled && outcome === 'flash')) {
+    persistBlock(outcome);
+  }
+});
+byId('cancel-block').addEventListener('click', () => blockDialog.close());
+blockDialog.addEventListener('cancel', event => {
+  if (blockFields.disabled) event.preventDefault();
+});
+blockDialog.addEventListener('close', () => {
+  if (pendingBlock !== null) clearBlockRoute();
+  if (blockEdit && snapshot.participant && !profileDialog.open) {
+    cards.get(blockEdit.block).button.focus({ preventScroll: true });
+  }
+  blockEdit = null;
+});
+
+async function start() {
+  const message = byId('startup-message');
+  const retry = byId('startup-retry');
+  retry.hidden = true;
+  showMessage(message, 'S’està carregant el formulari…');
+  try {
+    const client = await openFirestore();
+    scoring = await loadScoring(client);
+    store ??= await openParticipantStore(client);
+    buildCards();
+    await reloadSession();
+  } catch (error) {
+    const text = error instanceof ConfigurationError ? error.message :
+      'No s’han pogut carregar les dades. Comprova la connexió i torna-ho a provar.';
+    showMessage(message, text);
+    retry.hidden = false;
     return;
   }
 
-  dorsalInput.value = identity.dorsal;
-  if (!identity.anonimo) nameInput.value = identity.nombre;
-  closeHelp();
-  sending = true;
-  formControls.disabled = true;
-  form.setAttribute('aria-busy', 'true');
-  saveButton.textContent = 'Guardant…';
-  saveStatus.textContent = 'Guardant els resultats…';
+  byId('flash-option').hidden = !scoring.flashEnabled;
+  byId('flash-outcome').disabled = !scoring.flashEnabled;
+  byId('scoring-explainer').hidden = !scoring.flashEnabled;
 
-  let receipt;
-  let failure;
-  try {
-    receipt = await saveResult(result);
-  } catch (error) {
-    failure = error;
-  } finally {
-    sending = false;
-    formControls.disabled = false;
-    form.removeAttribute('aria-busy');
-    saveButton.textContent = 'Guardar resultats';
-    saveStatus.textContent = '';
+  if (blockParameters.length && pendingBlock === null) {
+    clearBlockRoute();
+    showMessage(byId('dashboard-message'), 'L’enllaç no identifica cap bloc. Tria’l en la graella.');
   }
+  byId('startup').hidden = true;
+  byId('dashboard').hidden = false;
 
-  if (receipt) {
-    showConfirmation(receipt);
-  } else {
-    displaySaveError(failure?.message || 'No s’han pogut guardar els resultats. Torna-ho a provar.');
-    saveButton.focus({ preventScroll: true });
-  }
-});
+  if (!snapshot.participant) openProfile();
+  else openPendingBlock();
+}
 
-form.reset();
-const counters = createBlocks();
-syncAnonymousMode();
-showReturnNotice();
-form.hidden = false;
+byId('startup-retry').addEventListener('click', start);
+start();
