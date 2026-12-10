@@ -5,6 +5,26 @@ service cloud.firestore {
     match /events/trepat-open-2026 {
       allow get: if true;
 
+      match /publicResults/current {
+        allow get: if true;
+        allow create, update: if validPublicResults(request.resource.data);
+
+        function validPublicResults(data) {
+          return data.keys().hasOnly([
+              'schemaVersion', 'scoringVersion', 'scoringJson', 'publishedAt',
+              'flashEnabled', 'participantCount', 'participants', 'contentHash'
+            ])
+            && data.schemaVersion is int && data.schemaVersion == 1
+            && data.scoringVersion is string && data.scoringVersion.matches('[a-f0-9]{64}')
+            && data.scoringJson is string && data.scoringJson.size() > 0 && data.scoringJson.size() <= 2048
+            && data.publishedAt is timestamp && data.publishedAt == request.time
+            && data.flashEnabled is bool
+            && data.participants is map && data.participantCount is int
+            && data.participantCount == data.participants.size()
+            && data.contentHash is string && data.contentHash.matches('[a-f0-9]{64}');
+        }
+      }
+
       match /participants/{dorsal} {
         allow get, list: if true;
         allow create, update: if eventConfigured()

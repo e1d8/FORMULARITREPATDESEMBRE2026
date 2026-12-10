@@ -106,9 +106,12 @@ export async function openParticipantStore({ db, sdk }) {
       assertSession(session, sessionRevision);
       const ref = reference(profile.dorsal);
 
+      let expectedRevision = profileRevision;
       const participant = await sdk.runTransaction(db, async transaction => {
         const current = (await transaction.get(ref)).data();
-        if ((current?.profileRevision ?? 0) !== profileRevision) throw new WriteConflict();
+        const revision = current?.profileRevision ?? 0;
+        expectedRevision ??= revision;
+        if (revision !== expectedRevision) throw new WriteConflict();
 
         if (!current) {
           const created = { ...profile, results: {}, blockRevisions: {}, profileRevision: 1 };
@@ -117,7 +120,7 @@ export async function openParticipantStore({ db, sdk }) {
         }
         if (current.name === profile.name && current.category === profile.category) return current;
 
-        const changes = { name: profile.name, category: profile.category, profileRevision: profileRevision + 1 };
+        const changes = { name: profile.name, category: profile.category, profileRevision: revision + 1 };
         transaction.update(ref, changes);
         return { ...current, ...changes };
       });

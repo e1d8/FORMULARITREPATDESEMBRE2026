@@ -1,6 +1,6 @@
 import { blockCount } from './scoring.js?v=1';
 import { ConfigurationError, loadScoring, openFirestore } from './firestore-client.js?v=1';
-import { openParticipantStore, WriteConflict } from './participant-store.js?v=4';
+import { openParticipantStore, WriteConflict } from './participant-store.js?v=5';
 
 const byId = id => document.getElementById(id);
 const formatNumber = new Intl.NumberFormat('ca-ES', { useGrouping: 'always' });
@@ -187,10 +187,10 @@ profileForm.addEventListener('submit', async event => {
   let saved = false;
   try {
     const target = original.participant?.dorsal === profile.dorsal ?
-      original.participant : await getParticipant(profile.dorsal);
+      original.participant : participants.get(profile.dorsal);
     const value = await store.saveProfile(profile, {
       sessionRevision: original.session.revision,
-      profileRevision: target?.profileRevision ?? 0
+      profileRevision: target?.profileRevision ?? (participants.has(profile.dorsal) ? 0 : undefined)
     });
     updateSnapshot(value);
     saved = true;

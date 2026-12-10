@@ -48,43 +48,45 @@ La classificació, amb el nom i la categoria, és pública. Qualsevol persona qu
 
 Les proves amb dades fictícies es fan en l’emulador de Firestore i estan aïllades del projecte de l’Open. Les dades de l’antic formulari de pràctiques quedaren en un magatzem local separat.
 
-## Llegir la classificació des de l’altra web
+## Publicar i consultar la classificació
 
-Copia [results-reader.js](results-reader.js), [firestore-client.js](firestore-client.js), [firebase-config.js](firebase-config.js) amb la configuració del projecte i [scoring.js](scoring.js) a una mateixa carpeta de l’altra web. Usa `readClassification()` quan es carrega la pàgina i, si hi ha un botó d’actualitzar, quan es prem. El mòdul retorna els registres ordenats per punts, amb `dorsal`, `name`, `category`, `results` i `total`. Per als empats, mostra primer el dorçal més baix.
+Les regles i l’exempció d’indexació es gestionen des d’este repositori. En el projecte `trepatcompeti`, desplega les regles i els índexs de Firestore amb la CLI.
+
+```sh
+npx --yes firebase-tools deploy --only firestore:rules,firestore:indexes --project trepatcompeti
+```
+
+Obri LiveLeaderboard en un únic ordinador operatiu i deixa la web oberta, amb el repòs desactivat. Qualsevol clic en la pantalla obri la modal de publicació. Quan els participants i la puntuació estiguen sincronitzats, el publicador crearà `events/trepat-open-2026/publicResults/current` si falta, i el revisarà cada cinc minuts. La classificació pública es pot sobreescriure sense iniciar sessió amb un document que passe les regles.
+
+Abans de canviar el visor públic, comprova en **Firestore Database → Data** que `current` conté els resultats esperats. En acabar el registre, obri la modal i prem **Publica i atura**. Si arriben més canvis durant el cicle final, espera la confirmació de sincronització i torna a prémer el botó. **Reprén** torna a activar el publicador en el mateix navegador.
+
+### Exemple de lectura
+
+El visor públic guarda en memòria una lectura de `current` per cada càrrega de pàgina. Per integrar la mateixa lectura en una altra pàgina, copia [results-reader.js](results-reader.js), [public-results.js](public-results.js), [firestore-client.js](firestore-client.js), [firebase-config.js](firebase-config.js) i [scoring.js](scoring.js) a la mateixa carpeta.
 
 ```html
-<button id="actualitza" type="button">Actualitza la classificació</button>
 <p id="estat" role="status"></p>
 <ol id="classificacio"></ol>
 <script type="module">
   import { readClassification } from './results-reader.js';
 
-  const button = document.querySelector('#actualitza');
   const status = document.querySelector('#estat');
   const list = document.querySelector('#classificacio');
   const format = new Intl.NumberFormat('ca-ES', { useGrouping: 'always' });
 
-  async function refresh() {
-    button.disabled = true;
-    status.textContent = 'S’està carregant la classificació…';
-    try {
-      const records = await readClassification();
-      list.replaceChildren(...records.map(({ dorsal, name, category, total }) => {
-        const row = document.createElement('li');
-        row.textContent = '#' + dorsal + ' · ' + name + ' · ' + category + ' · ' + format.format(total) + ' pts';
-        return row;
-      }));
-      status.textContent = records.length ? '' : 'Encara no hi ha participants.';
-    } catch {
-      status.textContent = 'No s’ha pogut actualitzar la classificació. Torna-ho a provar.';
-    } finally {
-      button.disabled = false;
-    }
+  status.textContent = 'S’està carregant la classificació…';
+  try {
+    const records = await readClassification();
+    list.replaceChildren(...records.map(({ dorsal, name, category, total }) => {
+      const row = document.createElement('li');
+      row.textContent = '#' + dorsal + ' · ' + name + ' · ' + category + ' · ' + format.format(total) + ' pts';
+      return row;
+    }));
+    status.textContent = records.length ? '' : 'Encara no hi ha resultats publicats.';
+  } catch {
+    status.textContent = 'No s’ha pogut carregar la classificació. Recarrega la pàgina.';
   }
-
-  button.addEventListener('click', refresh);
-  refresh();
 </script>
 ```
 
-Cada actualització llig el document de puntuació i un document per participant. El formulari fa les comprovacions de concurrència en les transaccions de Firestore i manté el dorçal actiu en el navegador. El projecte gratuït inclou 50.000 lectures i 20.000 escriptures al dia. [Quotes de Firestore](https://firebase.google.com/docs/firestore/quotas).
+El projecte gratuït inclou 50.000 lectures i 20.000 escriptures al dia. [Quotes de Firestore](https://firebase.google.com/docs/firestore/quotas).
