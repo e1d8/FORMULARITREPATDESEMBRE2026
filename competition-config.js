@@ -2,22 +2,20 @@ import { blockCount } from './scoring.js';
 
 const flashEnabled = true;
 
-// Quan l'organització confirme el repartiment, substitueix null per un objecte
-// amb les claus 3, 4, 5, 6 i 7 i els números dels blocs de cada nivell.
 const officialBlocksByLevel = {
-     3: [1, 2, 3, 4, 5, 6, 7],
-     4: [8, 9, 10, 11, 12, 13, 14],
-     5: [15, 16, 17, 18, 19, 20],
-     6: [21, 22, 23, 24, 25],
-     7: [26, 27, 28, 29, 30]
-   };
+  3: [12, 16, 21, 23, 25, 26, 27],
+  4: [5, 8, 9, 13, 17, 18, 22, 28, 30],
+  5: [1, 3, 7, 11, 29],
+  6: [2, 4, 6, 10, 19],
+  7: [14, 15, 20, 24]
+};
 
 const levels = {
   3: { count: 7, regular: 10, flash: 15 },
-  4: { count: 7, regular: 20, flash: 25 },
-  5: { count: 6, regular: 30, flash: 40 },
+  4: { count: 9, regular: 20, flash: 25 },
+  5: { count: 5, regular: 30, flash: 40 },
   6: { count: 5, regular: 50, flash: 65 },
-  7: { count: 5, regular: 75, flash: 100 }
+  7: { count: 4, regular: 75, flash: 100 }
 };
 
 export function buildScoringConfig(blocksByLevel = officialBlocksByLevel, bonusEnabled = flashEnabled) {

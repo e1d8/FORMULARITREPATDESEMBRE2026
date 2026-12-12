@@ -16,29 +16,16 @@ La classificació, amb el nom i la categoria, és pública. Qualsevol persona qu
 
 ## 3. Carrega el repartiment oficial
 
-1. En [competition-config.js](competition-config.js), substitueix `officialBlocksByLevel = null` per un objecte amb les claus `3`, `4`, `5`, `6` i `7`. Cada clau porta la llista oficial dels números de bloc d’eixe nivell, amb **7, 7, 6, 5 i 5** blocs, respectivament. Cada número de l’1 al 30 ha d’aparéixer una sola vegada.
-
-   Este exemple assigna els blocs per ordre numèric. Substitueix les llistes pel repartiment oficial abans de carregar-lo a Firestore.
-
-   ```js
-   const officialBlocksByLevel = {
-     3: [1, 2, 3, 4, 5, 6, 7],
-     4: [8, 9, 10, 11, 12, 13, 14],
-     5: [15, 16, 17, 18, 19, 20],
-     6: [21, 22, 23, 24, 25],
-     7: [26, 27, 28, 29, 30]
-   };
-   ```
-
-2. Deixa `flashEnabled` en `true` per aplicar el bonus de Flaix. Amb els punts actuals, un participant que faça els 30 blocs al primer intent obté **1.345 punts**. Si l’organització lleva el bonus, canvia el valor a `false`. En eixe cas el màxim és **1.015 punts**.
+1. El repartiment oficial està en [competition-config.js](competition-config.js). Els nivells del 3 al 7 tenen **7, 9, 5, 5 i 4** blocs, respectivament. Cada número de l’1 al 30 apareix una sola vegada.
+2. Deixa `flashEnabled` en `true` per aplicar el bonus de Flaix. Amb el repartiment oficial, fer els 30 blocs al primer intent dona **1.255 punts**. Fer-los tots encadenats dona **950 punts**, que també és el màxim si es desactiva el bonus.
 3. Amb Node.js instal·lat, executa des de l’arrel del repositori.
 
    ```sh
    node scripts/print-firestore-scoring.mjs
    ```
 
-4. En **Firestore Database → Dades**, crea la col·lecció `events` i el document amb ID `trepat-open-2026`. Afig un camp `scoringJson` de tipus **string** i pega-hi la línia que ha eixit al terminal, amb les claus inicial i final. Firestore crearà la subcol·lecció `participants` en el primer registre.
-5. Si canvies el bonus abans de la competició, torna a executar la comanda i actualitza `scoringJson`. Les webs que estiguen obertes han de recarregar la configuració.
+4. En **Firestore Database → Data → events → trepat-open-2026**, actualitza el camp `scoringJson` de tipus **string** amb la línia del terminal, amb les claus inicial i final.
+5. Si canvies la configuració, recarrega els formularis que estiguen oberts. LiveLeaderboard detectarà el canvi i l’aplicarà en la pròxima publicació.
 
 ## 4. Comprova la publicació
 
