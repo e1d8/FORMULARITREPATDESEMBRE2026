@@ -1,6 +1,7 @@
-import { blockCount } from './scoring.js?v=1';
-import { ConfigurationError, loadScoring, openFirestore } from './firestore-client.js?v=1';
-import { openParticipantStore, WriteConflict } from './participant-store.js?v=5';
+import { blockCount, createScoring } from './scoring.js?v=1';
+import { buildScoringConfig } from './competition-config.js';
+import { WriteConflict } from './participant-store.js?v=5';
+import { openPreviewParticipantStore } from './preview-participant-store.js?v=1';
 
 const byId = id => document.getElementById(id);
 const formatNumber = new Intl.NumberFormat('ca-ES', { useGrouping: 'always' });
@@ -361,15 +362,12 @@ async function start() {
   retry.hidden = true;
   showMessage(message, 'S’està carregant el formulari…');
   try {
-    const client = await openFirestore();
-    scoring = await loadScoring(client);
-    store ??= await openParticipantStore(client);
+    scoring = createScoring(JSON.stringify(buildScoringConfig()));
+    store ??= openPreviewParticipantStore();
     buildCards();
     await reloadSession();
-  } catch (error) {
-    const text = error instanceof ConfigurationError ? error.message :
-      'No s’han pogut carregar les dades. Comprova la connexió i torna-ho a provar.';
-    showMessage(message, text);
+  } catch {
+    showMessage(message, 'No s’ha pogut obrir el formulari de demostració. Torna-ho a provar.');
     retry.hidden = false;
     return;
   }
