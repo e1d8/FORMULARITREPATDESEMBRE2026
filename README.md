@@ -1,6 +1,8 @@
 # Firestore per a la classificatòria de l’Open Trepa’t
 
-El formulari es publica a GitHub Pages i guarda les inscripcions i els resultats en Cloud Firestore. Tota la classificatòria utilitza el document `events/trepat-open-2026`.
+El formulari publicable a GitHub Pages funciona com a demostració. Els perfils i els resultats es mantenen en memòria durant la visita.
+
+La guia següent documenta la versió que es va utilitzar durant la competició. La connexió es conserva en [firestore-client.js](firestore-client.js) i el guardat original en [participant-store.js](participant-store.js). La classificatòria utilitzava el document `events/trepat-open-2026`.
 
 ## 1. Crea el projecte gratuït
 
